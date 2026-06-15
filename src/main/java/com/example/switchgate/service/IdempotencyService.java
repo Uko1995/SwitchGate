@@ -1,54 +1,89 @@
 package com.example.switchgate.service;
 
 import com.example.switchgate.dto.AuthorizeResponse;
-import com.example.switchgate.entity.IdempotencyRecord;
-import com.example.switchgate.entity.TransactionStatus;
-import com.example.switchgate.repository.IdempotencyRepository;
+import com.example.switchgate.repository.TransactionRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
-import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.Optional;
-import java.util.UUID;
 
 @Service
 @Slf4j
 @RequiredArgsConstructor
 public class IdempotencyService {
 
-    private final IdempotencyRepository idempotencyRepository;
+    private static final String KEY_PREFIX = "idempotency:";
+
+    private final TransactionRepository transactionRepository;
+    private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
 
-    public Optional<AuthorizeResponse> getCachedResponse(String key) {
-        return idempotencyRepository.findById(key)
-                .map(record -> {
-                    log.info("Cache hit for key: {}", key);
-                    try {
-                        return objectMapper.readValue(record.getCachedResponseJson(), AuthorizeResponse.class);
-                    } catch (Exception e) {
-                        log.error("Failed to deserialize cached response for key: {}", key, e);
-                        return null;
-                    }
+    @Value("${idempotency.cache.ttl-hours:24}")
+    private int ttlHours;
+
+    public Optional<AuthorizeResponse> getCachedResponse(String idempotencyKey) {
+        String key = KEY_PREFIX + idempotencyKey;
+
+        String cached = redisTemplate.opsForValue().get(key);
+        if (cached != null) {
+            log.info("Idempotency hit for key: {} (Redis)", idempotencyKey);
+            return deserialize(cached);
+        }
+
+        return transactionRepository.findByIdempotencyKey(idempotencyKey)
+                .map(tx -> {
+                    log.info("Idempotency hit for key: {} (DB)", idempotencyKey);
+                    AuthorizeResponse response = AuthorizeResponse.builder()
+                            .transactionId(tx.getId().toString())
+                            .status(tx.getStatus())
+                            .reservationId(tx.getLedgerReservationId())
+                            .maskedPan(tx.getMaskedPan())
+                            .amount(tx.getAmount())
+                            .currency(tx.getCurrency())
+                            .build();
+                    cacheResponse(idempotencyKey, response);
+                    return response;
                 });
     }
 
-    public void storeResponse(String idempotencyKey, UUID transactionId, TransactionStatus status, AuthorizeResponse response) {
-        try {
-            String json = objectMapper.writeValueAsString(response);
-
-            IdempotencyRecord record = IdempotencyRecord.builder()
-                    .idempotencyKey(idempotencyKey)
-                    .cachedResponseJson(json)
-                    .transactionId(transactionId)
-                    .cachedStatus(status.name())
-                    .build();
-
-            idempotencyRepository.save(record);
-            log.info("Idempotency record stored for key={}, txId={}", idempotencyKey, transactionId);
-        } catch (Exception e) {
-            log.error("Failed to store record for key={}" +  "Transaction {} succeeded but replay protection not cached.", idempotencyKey, transactionId, e);
+    public boolean isDuplicate(String idempotencyKey) {
+        String key = KEY_PREFIX + idempotencyKey;
+        if (Boolean.TRUE.equals(redisTemplate.hasKey(key))) {
+            return true;
         }
+        return transactionRepository.findByIdempotencyKey(idempotencyKey).isPresent();
+    }
 
+    public void cacheResponse(String idempotencyKey, AuthorizeResponse response) {
+        serialize(response).ifPresent(json ->
+                redisTemplate.opsForValue().set(
+                        KEY_PREFIX + idempotencyKey,
+                        json,
+                        Duration.ofHours(ttlHours)
+                )
+        );
+    }
+
+    private Optional<String> serialize(AuthorizeResponse response) {
+        try {
+            return Optional.of(objectMapper.writeValueAsString(response));
+        } catch (Exception e) {
+            log.error("Failed to serialize AuthorizeResponse for Redis", e);
+            return Optional.empty();
+        }
+    }
+
+    private Optional<AuthorizeResponse> deserialize(String json) {
+        try {
+            return Optional.of(objectMapper.readValue(json, AuthorizeResponse.class));
+        } catch (Exception e) {
+            log.error("Failed to deserialize AuthorizeResponse from Redis", e);
+            return Optional.empty();
+        }
     }
 }

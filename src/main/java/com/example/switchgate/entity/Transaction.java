@@ -33,8 +33,9 @@ public class Transaction {
     @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal amount;
 
+
     @Column(nullable = false)
-    private String currency;
+    private String currency = "NGN";
 
     @Column(nullable = false)
     private String merchantId;
@@ -49,8 +50,14 @@ public class Transaction {
     @Column
     private String ledgerReservationId;
 
-    @Column
+    @Column(name = "failure_reason", length = 500)
     private String failureReason;
+
+    @Column(name = "failure_reason_code", length = 100)
+    private String failureReasonCode;
+
+    @Column(name = "failure_category", length = 50)
+    private String failureCategory;
 
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -61,6 +68,7 @@ public class Transaction {
     @PrePersist
     protected void onCreate() {
         this.createdAt = LocalDateTime.now();
+        this.updatedAt = LocalDateTime.now();
     }
 
     @PreUpdate

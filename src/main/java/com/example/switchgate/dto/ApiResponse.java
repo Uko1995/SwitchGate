@@ -29,6 +29,18 @@ public class ApiResponse<T> {
     private LocalDateTime timestamp;
 
     /**
+     * Create a successful response without data
+     */
+    public static <T> ApiResponse<T> success( String message) {
+        return ApiResponse.<T>builder()
+                .success(true)
+                .statusCode(200)
+                .message(message)
+                .timestamp(LocalDateTime.now())
+                .build();
+    }
+
+    /**
      * Create a successful response with data
      */
     public static <T> ApiResponse<T> success(T data, String message) {
